@@ -1,101 +1,76 @@
-#include "MKL25Z4.h"
 #include <zephyr/kernel.h>
-#define LED_GREEN  (1 << 19)   // PTB19
-#define LED_BLUE   (1 << 1)    // PTD1
+#include <stdio.h>
+#include "h_ultrasonic.h"
 
-#define LOW_THRESHOLD   3200    // próximo de 0V
-#define HIGH_THRESHOLD  61000   // próximo de 3.3V (ADC 12 bits)
-
-void ADC0_init(void);
-uint16_t ADC0_read(void);
-void wait(int n)
-{
-    volatile int i;
-    volatile int j;
-
-    for(i = 0; i < n; i++)
-    {
-        for(j = 0; j < 7000; j++)
-        {
-        }
-    }
-}
-
+#define MAX_SAMPLES 20
 
 int main(void)
 {
-    // Habilita clock dos PORTs B e D
-    SIM->SCGC5 |= SIM_SCGC5_PORTB_MASK | SIM_SCGC5_PORTD_MASK;
+    printf("=========================================================\n");
+    printf("   Sensor Ultrassonico - Calculo pela Formula Literal    \n");
+    printf("=========================================================\n");
 
-    // Configura LEDs como GPIO
-    PORTB->PCR[19] = PORT_PCR_MUX(1);
-    PORTD->PCR[1]  = PORT_PCR_MUX(1);
+    uint32_t acc_ticks = 0;
+    uint8_t sample_count = 0;
 
-    PTB->PDDR |= LED_GREEN;
-    PTD->PDDR |= LED_BLUE;
+    // 1. Cria o Trigger: TPM0, Canal 1, Frequência 40Hz, Duty 37 ticks, no pino PTA4
+    create_trigger(TPM0, 1, 40, 37, GPIOA, 4);
 
-    // LEDs desligados inicialmente
-    PTB->PSOR = LED_GREEN;
-    PTD->PSOR = LED_BLUE;
-
-    // Inicializa ADC
-    ADC0_init();
-
-  while (1)
-{
-    uint16_t value = ADC0_read();
-
-    printk("ADC value: %d\n", value);
-
-    // Apaga ambos primeiro
-    PTB->PSOR = LED_GREEN;
-    PTD->PSOR = LED_BLUE;
-
-    if (value <= LOW_THRESHOLD)
+    while (1)
     {
-        PTB->PCOR = LED_GREEN;
+        // 2. Mede o Input Capture (Tempo em ticks)
+        uint16_t current_ticks = create_input(2, GPIOA, 5);
+
+        // =====================================================================
+        // IMPLEMENTAÇÃO DA SUA FÓRMULA: Distância = (Tempo * Velocidade) / 2
+        // =====================================================================
+        
+        // Passo A: Tempo do echo em nível alto (convertido de ticks para segundos)
+        // Como cada tick vale 1 / 187500 segundos, usamos float aqui para o cálculo preciso
+        float tempo_echo_segundos = (float)current_ticks / 375000.0f;
+
+        // Passo B: Velocidade do som convertida para cm/s (343 m/s * 100 = 34300 cm/s)
+        float velocidade_do_som_cms = 34300.0f;
+
+        // Passo C: Aplicação direta da sua fórmula: (Tempo * Velocidade) / 2
+        float distancia_precisa_cm = (tempo_echo_segundos * velocidade_do_som_cms) / 2.0f;
+
+        // Passo D: Truque para exibição em inteiros (cm e mm) evitando o bug do *float*
+        uint32_t total_mm = (uint32_t)(distancia_precisa_cm * 10.0f);
+        uint32_t cm_part = total_mm / 10;
+        uint32_t mm_part = total_mm % 10;
+
+        // Print por amostragem
+        printf("[AMOSTRA %02d] Tempo: %5d ticks | Distancia: %d.%d cm\n", 
+               sample_count + 1, current_ticks, cm_part, mm_part);
+
+        acc_ticks += current_ticks;
+        sample_count++;
+
+        // Processamento da Média Final do Bloco
+        if (sample_count >= MAX_SAMPLES) {
+            uint32_t avg_ticks = acc_ticks / MAX_SAMPLES;
+            
+            // Aplica a mesma fórmula para a média do bloco
+            float avg_tempo_segundos = (float)avg_ticks / 375000.0f; // Clock de 375 KHz MHz
+            float avg_distancia_precisa_cm = (avg_tempo_segundos * velocidade_do_som_cms) / 2.0f;
+
+            uint32_t avg_total_mm = (uint32_t)(avg_distancia_precisa_cm * 10.0f);
+            uint32_t avg_cm_part = avg_total_mm / 10;
+            uint32_t avg_mm_part = avg_total_mm % 10;
+
+            printf("\n---------------------------------------------------------\n");
+            printf(">>> [MEDIA FINAL DA BIBLIOTECA] <<<\n");
+            printf("    Tempo Medio: %d ticks\n", avg_ticks);
+            printf("    Distancia Media: %d.%d cm\n", avg_cm_part, avg_mm_part);
+            printf("---------------------------------------------------------\n\n");
+
+            acc_ticks = 0;
+            sample_count = 0;
+        }
+        
+        k_msleep(10);
     }
-    else if (value >= HIGH_THRESHOLD)
-    {
-        PTD->PCOR = LED_BLUE;
-    }
 
-    wait(100);
-}
-}
-
-void ADC0_init(void)
-{
-    // Clock do ADC0
-    SIM->SCGC6 |= SIM_SCGC6_ADC0_MASK;
-
-    // Clock do PORTB (PTB0 é analógico)
-    SIM->SCGC5 |= SIM_SCGC5_PORTB_MASK;
-
-    // PTB0 como analógico (desabilita função digital)
-    PORTB->PCR[0] = 0;
-
-    // Configuração do ADC
-    ADC0->CFG1 =
-        ADC_CFG1_MODE(3) |   // 16 bits (usa 12 bits efetivos)
-        ADC_CFG1_ADICLK(0) | // clock bus
-        ADC_CFG1_ADIV(1);    // divisor
-
-    // Referência padrão VrefH/VrefL
-    ADC0->SC2 = 0;
-
-    // Calibração do ADC (recomendado)
-    ADC0->SC3 = ADC_SC3_CAL_MASK;
-    while (ADC0->SC3 & ADC_SC3_CAL_MASK);
-}
-
-uint16_t ADC0_read(void)
-{
-    // Seleciona canal ADC0_SE8 (PTB0)
-    ADC0->SC1[0] = 8;
-
-    // Aguarda conversão terminar
-    while (!(ADC0->SC1[0] & ADC_SC1_COCO_MASK));
-
-    return ADC0->R[0];
+    return 0;
 }
